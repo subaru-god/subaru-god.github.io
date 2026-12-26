@@ -1,0 +1,517 @@
+﻿<!DOCTYPE html>
+<html lang="ja">
+<head>
+<!--nobanner-->
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>quest.json かんたんエディタ</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header>
+  <div class="title-wrap">
+    <h1>quest.json エディタ</h1>
+    <span class="pill">多機能、解説あり！</span>
+    <span id="presenceBadge" class="presence-pill">編集中: 確認中...</span>
+  </div>
+  <div class="actions">
+    <input type="text" id="editorName" class="compact-input" placeholder="あなたの名前" title="Cookieに保存される編集者名">
+    <label class="opt-check">
+      <input type="checkbox" id="chkAutoSave"> 自動保存(15秒)
+    </label>
+    <label class="opt-check">
+      <input type="checkbox" id="chkBackup" checked> バックアップ
+    </label>
+    <button id="btnChatToggle" type="button" class="sm" title="編集者同士のリアルタイムチャット">チャット<span id="chatUnreadHeader" class="unread-badge">0</span></button>
+    <button id="btnTimelineToggle" type="button" class="sm" title="保存・復元などのタイムラインを確認">タイムライン</button>
+    <button id="btnBackupHistory" type="button" class="sm" title="Git方式バックアップの差分確認・フル/一部復元">履歴・差分</button>
+    <button id="btnLecture" type="button" class="primary sm">レクチャー</button>
+    <button id="btnReload" type="button" class="sm">再読込</button>
+    <button id="btnAddQuest" type="button" class="sm">+ 追加</button>
+    <button id="btnSave" type="button" class="save sm">保存</button>
+  </div>
+</header>
+
+<div class="banner">
+  <div id="statusMsg" class="msg info">quest.json を読み込んでいます...</div>
+  <div id="draftInfo" style="color:var(--muted);font-size:0.78rem;">保存ログはタイムラインに記録 / 履歴集約: .quest_backups.json</div>
+</div>
+
+<div id="conflictBox" class="conflict-box">
+  <div>
+    <strong>更新競合を検出しました:</strong> サーバー上の <code>quest.json</code> が別の編集者または別画面で更新されています。
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+    <button id="btnLoadServerConflict" type="button" class="primary sm">サーバー最新を読み込む</button>
+    <button id="btnForceSaveConflict" type="button" class="danger sm">自分の内容で上書き保存</button>
+  </div>
+</div>
+
+<div class="layout">
+  <aside class="panel">
+    <div class="list-header">
+      <strong>クエスト一覧</strong>
+      <div class="list-header-right">
+        <span id="questCount" style="font-size:0.8rem;color:var(--muted);">0件</span>
+        <button id="btnToggleQuestList" type="button" class="sm">一覧を隠す</button>
+      </div>
+    </div>
+    <div id="questList" class="quest-list"></div>
+  </aside>
+
+  <main class="panel">
+    <div class="tabs">
+      <button id="tabForm" type="button" class="active-tab sm">かんたんフォーム編集</button>
+      <button id="tabRaw" type="button" class="sm">JSON全文直接編集</button>
+    </div>
+
+    <div id="formView">
+      <div id="emptyHint" style="color:var(--muted);padding:20px 0;">
+        「+ 追加」からクエストを作成してください。
+      </div>
+
+      <div id="editorFields" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+          <strong id="editingTitle">クエスト編集</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button id="btnDuplicateQuest" type="button" class="sm">複製</button>
+            <button id="btnDeleteQuest" type="button" class="danger sm">削除</button>
+          </div>
+        </div>
+
+        <div class="field-grid">
+          <label for="qId">クエストID<br><code>id</code></label>
+          <input type="number" id="qId" min="0" max="99" step="1">
+
+          <label for="qClient">依頼主<br><code>client</code></label>
+          <input type="text" id="qClient" placeholder="例: 村長">
+
+          <label for="qTitle">タイトル<br><code>title</code></label>
+          <input type="text" id="qTitle" placeholder="例: スライム退治">
+
+          <label for="qReward">報酬表示<br><code>reward</code></label>
+          <input type="text" id="qReward" placeholder="例: 100G / ポーション×2">
+
+          <label for="qDesc">クエスト内容<br><code>description</code></label>
+          <input type="text" id="qDesc" placeholder="例: 村の南でモンスターを倒す">
+
+          <label for="qCond">達成条件<br><code>condition</code></label>
+          <input type="text" id="qCond" placeholder="例: 討伐数 3体">
+
+          <label for="qKillName">進捗表示名<br><code>kill_name</code></label>
+          <input type="text" id="qKillName" placeholder="例: スライム討伐数">
+
+          <label for="qKillReq">討伐必要数<br><code>kill_requirement</code></label>
+          <input type="number" id="qKillReq" min="0" step="1" placeholder="例: 3">
+
+          <label for="qKillEnemyIds">対象敵ID配列<br><code>kill_enemy_ids</code></label>
+          <input type="text" id="qKillEnemyIds" class="field-span-3" placeholder="例: 1, 7, 13（カンマ/空白区切り）">
+        </div>
+
+        <label style="display:block;font-size:0.86rem;color:#cbd5e1;font-weight:600;">
+          スクリプト（1行1命令）
+        </label>
+
+        <div class="snippet-bar">
+          <button type="button" class="sm" data-snippet="ECHO ここにメッセージ">ECHO</button>
+          <button type="button" class="sm" data-snippet="VOICE 村人 ここにセリフ">VOICE</button>
+          <button type="button" class="sm" data-snippet="VOICE_PARTS 村人 こんにちは、 | {NAME} | さん！">VOICE_PARTS</button>
+          <button type="button" class="sm" data-snippet="PRINT ここに表示文">PRINT</button>
+          <button type="button" class="sm" data-snippet="SHOW_INFO">SHOW_INFO</button>
+          <button type="button" class="sm" data-snippet="ASK_ACCEPT 受注しました！|断りました。">ASK_ACCEPT</button>
+          <button type="button" class="sm" data-snippet="IF_ACCEPTED&#10;  &#10;ELSE&#10;  &#10;ENDIF">IF_ACCEPTED</button>
+          <button type="button" class="sm" data-snippet="SET_STATE 1">SET_STATE</button>
+          <button type="button" class="sm" data-snippet="ADD_MONEY 100">ADD_MONEY</button>
+          <button type="button" class="sm" data-snippet="ADD_EXP 50">ADD_EXP</button>
+          <button type="button" class="sm" data-snippet="GIVE_ITEM 1 1">GIVE_ITEM</button>
+          <button type="button" class="sm" data-snippet="BATTLE 20">BATTLE</button>
+          <button type="button" class="sm" data-snippet="IF_STATE 0&#10;  &#10;ELSE&#10;  &#10;ENDIF">IF_STATE</button>
+          <button type="button" class="sm" data-snippet="{NAME}">{NAME}</button>
+          <button type="button" class="sm" data-snippet="{KILL}">{KILL}</button>
+          <button type="button" class="sm" data-snippet="{REMAINING_KILLS}">{REMAINING_KILLS}</button>
+        </div>
+
+        <textarea id="qScript" class="script-box" spellcheck="false"></textarea>
+
+        <div id="validationBox" class="validation-box" role="status" aria-live="polite">
+          <strong>入力チェックの警告（<span id="validationCount">0</span>件）:</strong>
+          <ul id="validationList"></ul>
+        </div>
+
+        <div class="guide">
+          <strong>初心者チェックポイント:</strong>
+          <code>ECHO</code> は「ナレーション」音声、<code>VOICE 話者名 セリフ</code> は指定話者の音声、<code>VOICE_PARTS 話者名 前半|後半</code> はパーツ分割音声で再生されます。<code>ASK_ACCEPT</code> の直後に <code>IF_ACCEPTED ... ELSE ... ENDIF</code> を置くと受諾・拒否ごとの複数命令を記述できます。
+        </div>
+      </div>
+    </div>
+
+    <div id="rawView" style="display:none;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+        <span style="font-size:0.85rem;color:#cbd5e1;">quest.json の生テキスト</span>
+        <button id="btnFormatRaw" type="button" class="sm primary">JSONをきれいに整形</button>
+      </div>
+      <textarea id="rawText" class="script-box" style="min-height:400px;" spellcheck="false"></textarea>
+    </div>
+  </main>
+</div>
+
+<nav class="mobile-dock" aria-label="クイック操作">
+  <button id="btnMobAdd" type="button">+ 追加</button>
+  <button id="btnMobChat" type="button">チャット<span id="chatUnreadMobile" class="unread-badge">0</span></button>
+  <button id="btnMobTimeline" type="button">タイムライン</button>
+  <button id="btnMobHistory" type="button">履歴・差分</button>
+  <button id="btnMobSave" type="button" class="save">保存</button>
+</nav>
+
+<aside id="chatDrawer" class="chat-drawer" aria-label="編集者チャット">
+  <div class="chat-header">
+    <div class="chat-header-title">
+      <span class="chat-live-dot"></span>
+      <span>編集者チャット</span>
+    </div>
+    <button id="btnCloseChat" type="button" class="sm" style="min-height:28px;padding:3px 8px;">閉じる</button>
+  </div>
+  <div id="chatOnlineBar" class="chat-online-bar">オンライン: あなた</div>
+  <div id="chatMessages" class="chat-messages">
+    <div style="color:var(--muted);font-size:0.8rem;text-align:center;margin-top:20px;">メッセージはまだありません</div>
+  </div>
+  <div class="chat-input-area">
+    <div class="chat-input-opts">
+      <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+        <input type="checkbox" id="chkChatAttachQuestId" checked> 編集中のクエストIDを添付
+      </label>
+      <span>Enterで送信</span>
+    </div>
+    <div class="chat-input-row">
+      <textarea id="chatInput" rows="1" placeholder="他の編集者へ連絡..."></textarea>
+      <button id="btnSendChat" type="button" class="primary sm" style="min-height:38px;">送信</button>
+    </div>
+  </div>
+</aside>
+
+<!-- タイムラインモーダル -->
+<div id="timelineModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="timelineModalTitle">
+  <div class="modal-card" style="max-width:780px;">
+    <div class="modal-head">
+      <h2 id="timelineModalTitle" style="margin:0;font-size:1.02rem;">保存・復元タイムライン</h2>
+      <div style="display:flex;gap:6px;">
+        <button id="btnRefreshTimeline" type="button" class="sm">更新</button>
+        <button id="btnCloseTimelineModal" type="button" class="sm">閉じる</button>
+      </div>
+    </div>
+    <div style="font-size:0.78rem;color:var(--muted);margin-bottom:10px;">
+      保存や復元の履歴を時系列で表示します（チャットには流れません）。
+    </div>
+    <div id="timelineList" class="timeline-list">
+      <div style="color:var(--muted);font-size:0.84rem;">タイムラインを読み込んでいます...</div>
+    </div>
+  </div>
+</div>
+
+<!-- Git方式バックアップ履歴・差分確認・フル/一部復元モーダル -->
+<div id="backupModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="backupModalTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="backupModalTitle" style="margin:0;font-size:1.02rem;">Git方式バックアップ履歴（差分比較・フル復元・一部復元）</h2>
+      <button id="btnCloseBackupModal" type="button" class="sm">閉じる</button>
+    </div>
+
+    <div class="backup-toolbar">
+      <div class="backup-filter-wrap">
+        <label for="backupUserFilter" style="font-size:0.84rem;color:#cbd5e1;font-weight:600;">編集ユーザー:</label>
+        <select id="backupUserFilter" class="compact-input" style="width:auto !important;min-width:160px;">
+          <option value="">すべてのユーザー</option>
+        </select>
+        <span id="backupSummaryText" style="font-size:0.8rem;color:var(--muted);">読み込み中...</span>
+      </div>
+      <button id="btnRefreshBackups" type="button" class="sm">最新を再取得</button>
+    </div>
+
+    <div class="table-wrap">
+      <table class="cmd-table">
+        <thead>
+          <tr>
+            <th style="width:155px;">保存日時</th>
+            <th style="width:125px;">編集者</th>
+            <th style="width:140px;">コミット / 親</th>
+            <th style="width:130px;">前回比 / 現在比</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="backupTableBody">
+          <tr><td colspan="5" style="color:var(--muted);">履歴を読み込んでいます...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div id="backupInspector" class="backup-inspector">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <strong id="inspectorTitle" style="font-size:0.9rem;color:#7dd3fc;">差分・復元インスペクタ</strong>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="btnInspectDiff" type="button" class="sm active-tab">差分（現在との比較・前後各3行）</button>
+          <button id="btnInspectPartial" type="button" class="sm">一部復元（クエスト選択）</button>
+          <button id="btnInspectRaw" type="button" class="sm">JSON全文</button>
+          <button id="btnRestoreFull" type="button" class="danger sm">この版でフル復元</button>
+        </div>
+      </div>
+
+      <div id="inspectorDiffPane">
+        <div id="diffLegendText" style="font-size:0.78rem;color:var(--muted);margin-bottom:6px;">
+          <code>-</code>（赤）: 現在の編集内容で消えた行 / <code>+</code>（緑）: 現在の編集内容で増えた行
+        </div>
+        <div id="diffViewer" class="diff-view"></div>
+      </div>
+
+      <div id="inspectorPartialPane" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:0.8rem;color:#cbd5e1;">復元したいクエストにチェックを入れてください（既存IDは上書き、新規IDは追加）:</span>
+          <div style="display:flex;gap:6px;">
+            <button id="btnSelectChangedQuests" type="button" class="sm">変更/新規のみ選択</button>
+            <button id="btnRestoreSelectedQuests" type="button" class="primary sm">選択したクエストを一部復元</button>
+          </div>
+        </div>
+        <div id="partialQuestList" class="partial-list"></div>
+      </div>
+
+      <div id="inspectorRawPane" style="display:none;">
+        <pre id="backupPreviewCode" class="sample-code" style="max-height:290px;overflow:auto;"></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- レクチャーモーダル -->
+<div id="lectureModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="lectureTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="lectureTitle" style="margin:0;font-size:1.02rem;">quest.c スクリプト仕様レクチャー（文法・音声・全変数・全命令・サンプル）</h2>
+      <button id="btnCloseLecture" type="button" class="sm">閉じる</button>
+    </div>
+
+    <div class="tabs" style="margin-bottom:14px;">
+      <button type="button" class="sm active-tab" data-ltab="grammarTab">1. 文法・音声話者・ミス防止</button>
+      <button type="button" class="sm" data-ltab="varsTab">2. 全変数（8種）と項目</button>
+      <button type="button" class="sm" data-ltab="allCmdTab">3. 全命令リファレンス</button>
+      <button type="button" class="sm" data-ltab="sampleTab">4. 実践サンプル集</button>
+    </div>
+
+    <div id="grammarTab" class="lecture-section">
+      <h3>まずはここから：クエストの仕組みと音声（VOICE / VOICE_PARTS）</h3>
+      <p class="lecture-lead">
+        <code>quest.c</code> は <code>quest.json</code> の <code>script</code> 配列を上から1行ずつ読み込みます。
+        <code>ECHO</code> は <code>echof()</code>（ナレーション音声）、<code>VOICE</code> は <code>echof_voice()</code>、<code>VOICE_PARTS</code> は <code>echof_voice_parts()</code> を呼び出します。
+      </p>
+      <ul class="grammar-list">
+        <li><strong>登録済みの話者名（<code>sys.c</code> の <code>init_story_voices()</code>）:</strong> <code>ナレーション</code>、<code>勇者</code>、<code>母</code>、<code>父</code>、<code>長老</code>、<code>魔王</code>、<code>ボス</code>、<code>村人</code> が標準登録されています（<code>register_named_voice</code> 等で追加も可能）。</li>
+        <li><strong><code>VOICE &lt;話者名&gt; &lt;テキスト&gt;</code>:</strong> 話者名のあとに半角スペースを空けてセリフを書きます（例: <code>VOICE 勇者 行くぞ！</code>）。</li>
+        <li><strong><code>VOICE_PARTS &lt;話者名&gt; &lt;パーツ1&gt; | &lt;パーツ2&gt; | ...</code>:</strong> <code>|</code> で区切ったパーツごとに変数展開＆合成音声読み上げを行います（最大16パーツ）。</li>
+        <li><strong>クエストID（<code>id</code>）の範囲:</strong> <code>0</code> ? <code>99</code> の整数を使います（重複しないようにしましょう）。</li>
+        <li><strong>進行状態（<code>quest_status</code>）の意味:</strong> <code>0</code> = 未受注、<code>1</code> = 進行中、<code>2</code> = 完了です。</li>
+        <li><strong>条件分岐（<code>IF_...</code> / <code>ELSE</code> / <code>ENDIF</code>）:</strong> <code>IF_...</code> を書いたら必ず <code>ENDIF</code> で閉じます。</li>
+        <li><strong><code>ASK_ACCEPT</code> と <code>IF_ACCEPTED</code>:</strong> <code>ASK_ACCEPT</code> で <code>y</code> / <code>Y</code> を選ぶと受注（状態=1・討伐数=0）になり、直後に <code>IF_ACCEPTED ... ELSE ... ENDIF</code> を書くことで受諾・拒否時の複数命令を実行できます。</li>
+      </ul>
+
+      <h3>よくあるミスと対策</h3>
+      <div class="mistake-card">
+        <strong>① <code>VOICE</code> / <code>VOICE_PARTS</code> の話者名抜け</strong><br>
+        <code>VOICE こんにちは</code> のように話者名を省略すると、<code>こんにちは</code> が話者名として扱われ未登録警告になります。必ず <code>VOICE 村人 こんにちは</code> のように話者名を指定してください。
+      </div>
+      <div class="mistake-card">
+        <strong>② 討伐クエストなのに <code>kill_enemy_ids</code> や <code>kill_name</code> が空</strong><br>
+        <code>kill_requirement</code> を <code>1</code> 以上に設定した場合、<code>kill_enemy_ids</code>（1件以上の敵ID）と <code>kill_name</code>（表示名）が必須です。
+      </div>
+      <div class="mistake-card">
+        <strong>③ <code>ENDIF</code> の書き忘れ・数ズレ</strong><br>
+        <code>IF_STATE</code> や <code>IF_ACCEPTED</code>、<code>IF_KILL</code> を増やした分だけ <code>ENDIF</code> を書いてください。
+      </div>
+      <div class="mistake-card tip">
+        <strong>④ 作業履歴・チャット・復元の使い分け</strong><br>
+        ・<strong>チャット</strong>: 編集者同士の連絡用（メッセージの編集・削除に対応）。<br>
+        ・<strong>タイムライン</strong>: 保存や復元の履歴を確認する場所。<br>
+        ・<strong>履歴・差分</strong>: 過去の版と現在の差分を確認し、フル復元またはクエスト単位の一部復元ができます。
+      </div>
+    </div>
+
+    <div id="varsTab" class="lecture-section" style="display:none;">
+      <h3>セリフ・表示文で使える全8種類の変数</h3>
+      <p class="lecture-lead">
+        <code>ECHO</code>、<code>VOICE</code>、<code>VOICE_PARTS</code>、<code>PRINT</code>、<code>ASK_ACCEPT</code>、<code>condition</code> の中に書くと、プレイ中の値に自動変換されます。
+      </p>
+      <div class="table-wrap">
+        <table class="cmd-table">
+          <thead>
+            <tr><th style="width:175px;">変数記法</th><th style="width:175px;">C側の参照値</th><th>展開される内容と使いどころ</th><th style="width:72px;">挿入</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>{NAME}</code></td><td><code>name</code></td><td>プレイヤー名（例: <code>{NAME}、頼みがある。</code>）</td><td><button type="button" class="sm" data-insert="{NAME}">挿入</button></td></tr>
+            <tr><td><code>{CALL_NAME}</code></td><td><code>call_name</code></td><td>プレイヤーの呼び名（例: <code>よく来たな、{CALL_NAME}！</code>）</td><td><button type="button" class="sm" data-insert="{CALL_NAME}">挿入</button></td></tr>
+            <tr><td><code>{KILL}</code></td><td><code>quest_kill_count[id]</code></td><td>現在のクエスト討伐数</td><td><button type="button" class="sm" data-insert="{KILL}">挿入</button></td></tr>
+            <tr><td><code>{KILL_REQUIRED}</code></td><td><code>qdata->kill_requirement</code></td><td>JSONに設定した必要討伐数</td><td><button type="button" class="sm" data-insert="{KILL_REQUIRED}">挿入</button></td></tr>
+            <tr><td><code>{REMAINING_KILLS}</code></td><td><code>kill_requirement - kill</code></td><td>JSON設定の目標までの残り討伐数（0未満にはなりません）</td><td><button type="button" class="sm" data-insert="{REMAINING_KILLS}">挿入</button></td></tr>
+            <tr><td><code>{REM_KILL:N}</code></td><td><code>N - quest_kill_count[id]</code></td><td>指定した数値 <code>N</code> までの残り討伐数（0未満にはなりません）</td><td><button type="button" class="sm" data-insert="{REM_KILL:3}">挿入</button></td></tr>
+            <tr><td><code>{ITEM:ID}</code></td><td><code>can_item[ID]</code></td><td>指定したアイテムIDの所持数（例: <code>{ITEM:1}</code>）</td><td><button type="button" class="sm" data-insert="{ITEM:1}">挿入</button></td></tr>
+            <tr><td><code>{MONEY}</code></td><td><code>money</code></td><td>現在の所持金</td><td><button type="button" class="sm" data-insert="{MONEY}">挿入</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>クエスト基本項目（JSONフィールド）の意味</h3>
+      <div class="table-wrap">
+        <table class="cmd-table">
+          <thead>
+            <tr><th style="width:175px;">項目名</th><th>役割・入力の目安</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>id</code></td><td>クエスト番号（<code>0</code>?<code>99</code>）。セーブデータ側の状態配列と紐づきます。</td></tr>
+            <tr><td><code>title</code></td><td>クエスト名（<code>SHOW_INFO</code> 時に表示）。</td></tr>
+            <tr><td><code>client</code></td><td>依頼主の名前（一覧や管理用のメモ）。</td></tr>
+            <tr><td><code>description</code></td><td>依頼の概要（<code>SHOW_INFO</code> 時に表示）。</td></tr>
+            <tr><td><code>condition</code></td><td>達成条件の説明文（<code>SHOW_INFO</code> 時に変数展開して表示）。</td></tr>
+            <tr><td><code>reward</code></td><td>報酬の案内文（<code>SHOW_INFO</code> 時に表示）。</td></tr>
+            <tr><td><code>kill_requirement</code></td><td>討伐クエストで必要な撃破数。<code>0</code> なら通常クエスト扱い。</td></tr>
+            <tr><td><code>kill_enemy_ids</code></td><td>討伐カウント対象となる敵IDの一覧（例: <code>1, 2</code>）。</td></tr>
+            <tr><td><code>kill_name</code></td><td>撃破時に表示する進捗名（例: <code>スライム討伐数</code> → <code>スライム討伐数1/3</code>）。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="allCmdTab" class="lecture-section" style="display:none;">
+      <h3>全命令リファレンス（音声・アクション・条件分岐・制御）</h3>
+      <p class="lecture-lead">
+        各行の「<strong>挿入</strong>」をクリックすると、スクリプトに命令をすぐ追加できます。数値やIDは用途に合わせて書き換えてください。
+      </p>
+      <div class="table-wrap">
+        <table class="cmd-table">
+          <thead>
+            <tr><th style="width:295px;">書式</th><th style="width:110px;">種別</th><th>動作・注意点</th><th style="width:72px;">挿入</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>ECHO &lt;テキスト&gt;</code></td><td>音声/表示</td><td>「ナレーション」音声付きで表示（<code>echof</code>, 変数展開あり）。</td><td><button type="button" class="sm" data-insert="ECHO ここにメッセージ">挿入</button></td></tr>
+            <tr><td><code>VOICE &lt;話者名&gt; &lt;テキスト&gt;</code></td><td>音声/表示</td><td>指定話者でタイプライター表示＆読み上げ（<code>echof_voice</code>）。</td><td><button type="button" class="sm" data-insert="VOICE 村人 ここにセリフ">挿入</button></td></tr>
+            <tr><td><code>VOICE_PARTS &lt;話者名&gt; &lt;p1&gt;|&lt;p2&gt;...</code></td><td>音声/表示</td><td><code>|</code> 分割パーツごとに読み上げ（<code>echof_voice_parts</code>, 最大16分割）。</td><td><button type="button" class="sm" data-insert="VOICE_PARTS 村人 こんにちは、 | {NAME} | さん！">挿入</button></td></tr>
+            <tr><td><code>PRINT &lt;テキスト&gt;</code></td><td>表示</td><td>改行付きで通常テキストを表示（変数展開あり）。</td><td><button type="button" class="sm" data-insert="PRINT ここに表示文">挿入</button></td></tr>
+            <tr><td><code>SHOW_INFO</code></td><td>表示</td><td>クエストID・タイトル・内容・達成条件・報酬を表示。</td><td><button type="button" class="sm" data-insert="SHOW_INFO">挿入</button></td></tr>
+            <tr><td><code>CLS</code></td><td>画面</td><td>画面をクリアします。</td><td><button type="button" class="sm" data-insert="CLS">挿入</button></td></tr>
+            <tr><td><code>SE &lt;ファイル名&gt;</code></td><td>演出</td><td>効果音を再生します。</td><td><button type="button" class="sm" data-insert="SE cursor.wav">挿入</button></td></tr>
+            <tr><td><code>BGM &lt;ファイル名&gt;</code></td><td>演出</td><td>BGMを再生します。</td><td><button type="button" class="sm" data-insert="BGM town.ogg">挿入</button></td></tr>
+            <tr><td><code>BATTLE &lt;敵ID&gt;</code></td><td>戦闘</td><td>通常戦闘を実行し、勝敗結果を <code>result</code> に格納します。</td><td><button type="button" class="sm" data-insert="BATTLE 1">挿入</button></td></tr>
+            <tr><td><code>BOSS &lt;敵ID&gt;</code></td><td>戦闘</td><td>ボス戦闘を実行し、勝敗結果を <code>result</code> に格納します。</td><td><button type="button" class="sm" data-insert="BOSS 10">挿入</button></td></tr>
+            <tr><td><code>ASK_ACCEPT [&lt;受諾&gt;|&lt;拒否&gt;]</code></td><td>進行</td><td><code>y/n</code> で受注確認。受諾時は状態=1・討伐数=0になります。</td><td><button type="button" class="sm" data-insert="ASK_ACCEPT 受注しました！|断りました。">挿入</button></td></tr>
+            <tr><td><code>IF_ACCEPTED</code></td><td>条件分岐</td><td>直前の <code>ASK_ACCEPT</code> で受諾（<code>y/Y</code>）した場合に中を実行します。</td><td><button type="button" class="sm" data-insert="IF_ACCEPTED&#10;  &#10;ELSE&#10;  &#10;ENDIF">挿入</button></td></tr>
+            <tr><td><code>SET_STATE &lt;0|1|2&gt;</code></td><td>進行</td><td>クエスト状態を変更（<code>0</code>:未受注, <code>1</code>:進行中, <code>2</code>:完了）。</td><td><button type="button" class="sm" data-insert="SET_STATE 2">挿入</button></td></tr>
+            <tr><td><code>RESET_KILL</code></td><td>進行</td><td>現在のクエストの討伐数カウントを <code>0</code> にリセットします。</td><td><button type="button" class="sm" data-insert="RESET_KILL">挿入</button></td></tr>
+            <tr><td><code>ADD_MONEY &lt;金額&gt;</code></td><td>報酬/消費</td><td>所持金を増減（マイナス値で消費、0未満にはなりません）。</td><td><button type="button" class="sm" data-insert="ADD_MONEY 100">挿入</button></td></tr>
+            <tr><td><code>ADD_EXP &lt;経験値&gt;</code></td><td>報酬/育成</td><td>経験値を加算し、レベルアップ判定を行います。</td><td><button type="button" class="sm" data-insert="ADD_EXP 50">挿入</button></td></tr>
+            <tr><td><code>GIVE_ITEM &lt;ID&gt; &lt;個数&gt;</code></td><td>報酬/消費</td><td>アイテムを付与（マイナス値で消費、0未満にはなりません）。</td><td><button type="button" class="sm" data-insert="GIVE_ITEM 1 1">挿入</button></td></tr>
+            <tr><td><code>GIVE_WEAPON &lt;ID&gt;</code></td><td>報酬</td><td>指定武器IDを所持状態（<code>1</code>）にします。</td><td><button type="button" class="sm" data-insert="GIVE_WEAPON 1">挿入</button></td></tr>
+            <tr><td><code>REMOVE_WEAPON &lt;ID&gt;</code></td><td>回収</td><td>指定武器IDを回収。装備中なら素手（ID:0）に戻します。</td><td><button type="button" class="sm" data-insert="REMOVE_WEAPON 1">挿入</button></td></tr>
+            <tr><td><code>GIVE_MAGIC &lt;ID&gt;</code></td><td>報酬</td><td>指定魔法・特技IDを習得状態（<code>1</code>）にします。</td><td><button type="button" class="sm" data-insert="GIVE_MAGIC 1">挿入</button></td></tr>
+            <tr><td><code>SET_SP &lt;idx&gt; &lt;値&gt;</code></td><td>フラグ</td><td>ストーリー進行配列 <code>story_progress[idx]</code> に値を設定。</td><td><button type="button" class="sm" data-insert="SET_SP 0 1">挿入</button></td></tr>
+            <tr><td><code>HEAL_FULL</code></td><td>回復</td><td>プレイヤーのHPとMPを最大値まで全回復します。</td><td><button type="button" class="sm" data-insert="HEAL_FULL">挿入</button></td></tr>
+            <tr><td><code>IF_STATE &lt;値&gt;</code></td><td>条件分岐</td><td>クエスト状態が <code>&lt;値&gt;</code>（0/1/2）と一致するとき中を実行。</td><td><button type="button" class="sm" data-insert="IF_STATE 0&#10;  &#10;ENDIF">挿入</button></td></tr>
+            <tr><td><code>IF_KILL_REQUIRED</code></td><td>条件分岐</td><td>JSONの <code>kill_requirement</code> 以上を討伐済みなら中を実行。</td><td><button type="button" class="sm" data-insert="IF_KILL_REQUIRED&#10;  &#10;ELSE&#10;  &#10;ENDIF">挿入</button></td></tr>
+            <tr><td><code>IF_KILL &gt;= &lt;数&gt;</code></td><td>条件分岐</td><td>現在のクエスト討伐数が <code>&lt;数&gt;</code> 以上なら中を実行。</td><td><button type="button" class="sm" data-insert="IF_KILL &gt;= 3&#10;  &#10;ELSE&#10;  &#10;ENDIF">挿入</button></td></tr>
+            <tr><td><code>IF_ITEM &lt;ID&gt; &gt;= &lt;数&gt;</code></td><td>条件分岐</td><td>アイテム <code>&lt;ID&gt;</code> の所持数が <code>&lt;数&gt;</code> 以上なら中を実行。</td><td><button type="button" class="sm" data-insert="IF_ITEM 1 &gt;= 3&#10;  &#10;ELSE&#10;  &#10;ENDIF">挿入</button></td></tr>
+            <tr><td><code>IF_WEAPON &lt;ID&gt; &gt;= &lt;数&gt;</code></td><td>条件分岐</td><td>武器 <code>&lt;ID&gt;</code> の所持値が <code>&lt;数&gt;</code> 以上なら中を実行。</td><td><button type="button" class="sm" data-insert="IF_WEAPON 1 &gt;= 1&#10;  &#10;ELSE&#10;  &#10;ENDIF">挿入</button></td></tr>
+            <tr><td><code>IF_MONEY &gt;= &lt;金額&gt;</code></td><td>条件分岐</td><td>所持金が <code>&lt;金額&gt;</code> 以上なら中を実行。</td><td><button type="button" class="sm" data-insert="IF_MONEY &gt;= 100&#10;  &#10;ELSE&#10;  &#10;ENDIF">挿入</button></td></tr>
+            <tr><td><code>IF_SP &lt;idx&gt; == &lt;値&gt;</code></td><td>条件分岐</td><td><code>story_progress[idx]</code> が <code>&lt;値&gt;</code> と等しいとき中を実行。</td><td><button type="button" class="sm" data-insert="IF_SP 0 == 1&#10;  &#10;ELSE&#10;  &#10;ENDIF">挿入</button></td></tr>
+            <tr><td><code>IF_RESULT == &lt;値&gt;</code></td><td>条件分岐</td><td>直前の戦闘結果 <code>result</code> が <code>&lt;値&gt;</code> と一致するとき中を実行。</td><td><button type="button" class="sm" data-insert="IF_RESULT == 1&#10;  &#10;ELSE&#10;  &#10;ENDIF">挿入</button></td></tr>
+            <tr><td><code>ELSE</code></td><td>分岐</td><td>直前の <code>IF_...</code> 条件が満たされなかった場合の処理へ移ります。</td><td><button type="button" class="sm" data-insert="ELSE">挿入</button></td></tr>
+            <tr><td><code>ENDIF</code></td><td>分岐終了</td><td><code>IF_...</code> ブロックを閉じます。</td><td><button type="button" class="sm" data-insert="ENDIF">挿入</button></td></tr>
+            <tr><td><code>END</code></td><td>終了</td><td>クエストスクリプトの実行を終了します。</td><td><button type="button" class="sm" data-insert="END">挿入</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="sampleTab" class="lecture-section" style="display:none;">
+      <h3>サンプルA: 討伐クエスト（ASK_ACCEPT + IF_ACCEPTED / VOICE_PARTS 活用）</h3>
+      <div class="sample-code">IF_STATE 0
+  SHOW_INFO
+  ASK_ACCEPT
+  IF_ACCEPTED
+    VOICE_PARTS 村人 {NAME}、 | 依頼を引き受けてくれたか！
+    GIVE_ITEM 1 1
+  ELSE
+    VOICE 村人 また気が向いたら声をかけてくれ。
+  ENDIF
+ENDIF
+IF_STATE 1
+  IF_KILL_REQUIRED
+    VOICE 村人 よくやった！討伐目標を達成したぞ。
+    ADD_MONEY 200
+    ADD_EXP 80
+    SET_STATE 2
+  ELSE
+    VOICE_PARTS 村人 現在の討伐数は | {KILL}/{KILL_REQUIRED} | 体だ。あと {REMAINING_KILLS} 体倒そう！
+  ENDIF
+ENDIF
+IF_STATE 2
+  VOICE 村人 この依頼はすでに完了しているぞ。
+ENDIF
+END</div>
+      <button type="button" class="sm primary" id="btnInsertSampleKill">サンプルAを現在のスクリプトに挿入</button>
+
+      <h3>サンプルB: アイテム納品クエスト（所持数チェック＆回収）</h3>
+      <div class="sample-code">IF_STATE 0
+  SHOW_INFO
+  ASK_ACCEPT 薬草を3個集めてきてくれ！|いつでも声をかけてくれ。
+ENDIF
+IF_STATE 1
+  IF_ITEM 1 &gt;= 3
+    GIVE_ITEM 1 -3
+    ADD_MONEY 150
+    HEAL_FULL
+    SET_STATE 2
+    ECHO 薬草3個を確認した！報酬と全回復を贈ろう。
+  ELSE
+    ECHO 薬草がまだ足りないぞ（現在 {ITEM:1} 個 / 必要 3個）。
+  ENDIF
+ENDIF
+END</div>
+      <button type="button" class="sm" id="btnInsertSampleItem">サンプルBを現在のスクリプトに挿入</button>
+
+      <h3>サンプルC: 戦闘結果（IF_RESULT ==）と武器報酬</h3>
+      <div class="sample-code">IF_STATE 0
+  SHOW_INFO
+  ASK_ACCEPT 腕試しを受けてみるか？|無理はしなくていいぞ。
+ENDIF
+IF_STATE 1
+  BATTLE 5
+  IF_RESULT == 1
+    GIVE_WEAPON 3
+    ADD_EXP 120
+    SET_STATE 2
+    ECHO 見事な勝利だ！特別な武器を授けよう。
+  ELSE
+    ECHO 今回は力及ばずか。体勢を立て直してまた挑戦してくれ！
+  ENDIF
+ENDIF
+END</div>
+      <button type="button" class="sm" id="btnInsertSampleBattle">サンプルCを現在のスクリプトに挿入</button>
+
+      <h3>サンプルD: ストーリー進行フラグ（SET_SP / IF_SP）の連携</h3>
+      <div class="sample-code">IF_SP 1 == 0
+  ECHO まだ街の門が開いていないようだ。
+  END
+ENDIF
+IF_STATE 0
+  SHOW_INFO
+  ASK_ACCEPT 次の章の調査に向かうか？|準備ができたら話しかけてくれ。
+ENDIF
+IF_STATE 1
+  SET_SP 1 2
+  SET_STATE 2
+  ECHO 調査完了！ストーリー進行を更新したぞ。
+ENDIF
+END</div>
+      <button type="button" class="sm" id="btnInsertSampleStory">サンプルDを現在のスクリプトに挿入</button>
+    </div>
+  </div>
+</div>
+
+<script src="script.js"></script>
+</body>
+</html>
