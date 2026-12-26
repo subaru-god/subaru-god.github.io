@@ -1,6 +1,6 @@
 ﻿
 (() => {
-  const API_BASE        = './api.php';
+  const API_BASE        = 'https://chenglailuyin.s341.xrea.com/semicolon-lab/api.php';
   const DRAFT_KEY       = 'quest_editor_draft_v1';
   const COOKIE_NAME_KEY = 'quest_editor_user_name';
   const COOKIE_CID_KEY  = 'quest_editor_client_id';
