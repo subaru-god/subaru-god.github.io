@@ -1,12 +1,21 @@
-﻿
-(() => {
-  const API_BASE        = 'https://chenglailuyin.s341.xrea.com/semicolon-lab/api.php';
+﻿(() => {
+  const API_BASE        = './api.php';
+  const SPEAKER_JSON_URL = './speaker.json';
+  const SPEAKER_DRAFT_KEY = 'quest_editor_speakers_v1';
   const DRAFT_KEY       = 'quest_editor_draft_v1';
   const COOKIE_NAME_KEY = 'quest_editor_user_name';
   const COOKIE_CID_KEY  = 'quest_editor_client_id';
   const PRESENCE_MS     = 8000;
   const CHAT_POLL_MS    = 2500;
   const AUTOSAVE_MS     = 15000;
+  const INDENT_UNIT     = '    '; // 半角スペース4つ
+  const DEFAULT_SPEAKERS = ['村人', 'ナレーション', '勇者', '母', '父', '長老', '魔王', 'ボス', '老いぼれ', '炎の賢者', '孤独な老人', '農家', '雷の賢者', '森の精霊'];
+
+  const DEFAULT_SIDEBAR_WIDTH = 290;
+  const MIN_SIDEBAR_WIDTH = 200;
+  const MAX_SIDEBAR_WIDTH = 560;
+  const COLLAPSE_THRESHOLD_WIDTH = 130;
+  const DEFAULT_EASY_LEFT_RATIO = 0.62;
 
   function apiUrl(queryStr = '') {
     if (!queryStr) return API_BASE;
@@ -45,6 +54,34 @@
       .map(s => parseInt(s, 10));
   }
 
+  function normalizeScriptIndent4(lines) {
+    const rawList = Array.isArray(lines) ? lines : [];
+    let depth = 0;
+    const out = [];
+
+    for (const rawLine of rawList) {
+      const trimmed = String(rawLine ?? '').trim();
+      if (!trimmed) {
+        out.push(INDENT_UNIT.repeat(Math.max(0, depth)));
+        continue;
+      }
+      const upper = trimmed.toUpperCase();
+      if (/^ENDIF(\s|$)/.test(upper)) {
+        depth = Math.max(0, depth - 1);
+        out.push(INDENT_UNIT.repeat(depth) + trimmed);
+      } else if (/^ELSE(\s|$)/.test(upper)) {
+        const elseDepth = Math.max(0, depth - 1);
+        out.push(INDENT_UNIT.repeat(elseDepth) + trimmed);
+      } else if (/^IF_[A-Z0-9_]+(\s|$)/.test(upper)) {
+        out.push(INDENT_UNIT.repeat(depth) + trimmed);
+        depth += 1;
+      } else {
+        out.push(INDENT_UNIT.repeat(depth) + trimmed);
+      }
+    }
+    return out;
+  }
+
   function normalizeQuestFields(q) {
     if (!q || typeof q !== 'object') return q;
     if (q.kill_requirement === undefined) q.kill_requirement = 0;
@@ -62,8 +99,10 @@
     setCookie(COOKIE_CID_KEY, clientId);
   }
 
+  let voiceSpeakers = [...DEFAULT_SPEAKERS];
   let quests = [];
   let selectedIndex = -1;
+  let easySelectedLineIndex = -1;
   let serverHash = '';
   let dirty = false;
 
@@ -77,6 +116,15 @@
   const editorName = document.getElementById('editorName');
   const chkAutoSave = document.getElementById('chkAutoSave');
   const chkBackup = document.getElementById('chkBackup');
+
+  const mainLayout = document.getElementById('mainLayout');
+  const btnDesktopToggleSidebar = document.getElementById('btnDesktopToggleSidebar');
+  const btnRestoreSidebarBanner = document.getElementById('btnRestoreSidebarBanner');
+  const btnExpandSidebarTab = document.getElementById('btnExpandSidebarTab');
+  const sidebarResizer = document.getElementById('sidebarResizer');
+  const topSplitStage = document.getElementById('topSplitStage');
+  const easyPaneResizer = document.getElementById('easyPaneResizer');
+  const easyDetailPane = document.getElementById('easyDetailPane');
 
   const questListEl = document.getElementById('questList');
   const questCountEl = document.getElementById('questCount');
@@ -97,12 +145,32 @@
   const qScript = document.getElementById('qScript');
   const rawText = document.getElementById('rawText');
 
+  const tabEasy = document.getElementById('tabEasy');
   const tabForm = document.getElementById('tabForm');
   const tabRaw = document.getElementById('tabRaw');
+  const easyView = document.getElementById('easyView');
   const formView = document.getElementById('formView');
   const rawView = document.getElementById('rawView');
-  const lectureModal = document.getElementById('lectureModal');
 
+  const easyEmptyHint = document.getElementById('easyEmptyHint');
+  const easyEditorFields = document.getElementById('easyEditorFields');
+  const easyEditingTitle = document.getElementById('easyEditingTitle');
+  const easyTargetSummary = document.getElementById('easyTargetSummary');
+  const easyIfType = document.getElementById('easyIfType');
+  const easyIfParams = document.getElementById('easyIfParams');
+  const easyIfInitialAction = document.getElementById('easyIfInitialAction');
+  const easyIfIncludeElse = document.getElementById('easyIfIncludeElse');
+  const easyStepList = document.getElementById('easyStepList');
+  const easySelectedLineBadge = document.getElementById('easySelectedLineBadge');
+  const easyInspectorBody = document.getElementById('easyInspectorBody');
+  const easyScriptPreview = document.getElementById('easyScriptPreview');
+
+  const speakerModal = document.getElementById('speakerModal');
+  const newSpeakerInput = document.getElementById('newSpeakerInput');
+  const speakerChipsEl = document.getElementById('speakerChips');
+  const speakerJsonText = document.getElementById('speakerJsonText');
+
+  const lectureModal = document.getElementById('lectureModal');
   const timelineModal = document.getElementById('timelineModal');
   const timelineListEl = document.getElementById('timelineList');
 
@@ -134,6 +202,265 @@
   let editingMessageId = null;
 
   let lastScriptSelection = { start: null, end: null };
+
+  // ===== speaker.json 外部管理・編集 =====
+  function buildSpeakerJsonString(list = voiceSpeakers) {
+    return JSON.stringify({ speakers: list }, null, 2) + '\n';
+  }
+
+  function extractSpeakersFromJson(parsed) {
+    if (Array.isArray(parsed)) {
+      return parsed.map(s => String(s ?? '').trim()).filter(Boolean);
+    }
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.speakers)) {
+      return parsed.speakers.map(s => String(s ?? '').trim()).filter(Boolean);
+    }
+    return null;
+  }
+
+  function refreshSpeakerDatalists() {
+    const optionsHtml = voiceSpeakers.map(s => `<option value="${escapeHtml(s)}">`).join('');
+    const dl1 = document.getElementById('easySpeakerDatalist');
+    const dl2 = document.getElementById('easySpeakerDatalist2');
+    if (dl1) dl1.innerHTML = optionsHtml;
+    if (dl2) dl2.innerHTML = optionsHtml;
+  }
+
+  function renderSpeakerModalUi() {
+    speakerChipsEl.innerHTML = voiceSpeakers.map((sp, idx) => `
+      <span class="speaker-chip">
+        <span>${escapeHtml(sp)}</span>
+        <button type="button" class="danger" data-del-speaker="${idx}" title="削除">×</button>
+      </span>
+    `).join('');
+
+    speakerChipsEl.querySelectorAll('button[data-del-speaker]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.delSpeaker);
+        voiceSpeakers.splice(idx, 1);
+        persistSpeakersLocal();
+        renderSpeakerModalUi();
+        refreshSpeakerDatalists();
+      });
+    });
+
+    speakerJsonText.value = buildSpeakerJsonString(voiceSpeakers);
+  }
+
+  function persistSpeakersLocal() {
+    try {
+      localStorage.setItem(SPEAKER_DRAFT_KEY, JSON.stringify({ speakers: voiceSpeakers }));
+    } catch (e) {}
+  }
+
+  async function loadSpeakersFromFile(showMsg = false) {
+    let loaded = null;
+    try {
+      const res = await fetch(`${SPEAKER_JSON_URL}?_=${Date.now()}`);
+      if (res.ok) {
+        const json = await res.json();
+        const list = extractSpeakersFromJson(json);
+        if (list && list.length > 0) {
+          loaded = Array.from(new Set(list));
+        }
+      }
+    } catch (e) {}
+
+    if (!loaded) {
+      try {
+        const rawLocal = localStorage.getItem(SPEAKER_DRAFT_KEY);
+        if (rawLocal) {
+          const parsedLocal = JSON.parse(rawLocal);
+          const list = extractSpeakersFromJson(parsedLocal);
+          if (list && list.length > 0) {
+            loaded = Array.from(new Set(list));
+          }
+        }
+      } catch (e) {}
+    }
+
+    voiceSpeakers = loaded && loaded.length > 0 ? loaded : [...DEFAULT_SPEAKERS];
+    refreshSpeakerDatalists();
+    if (speakerModal.classList.contains('open')) {
+      renderSpeakerModalUi();
+    }
+    if (showMsg) {
+      setStatus(`speaker.json から ${voiceSpeakers.length} 名の話者を読み込みました。`, 'info');
+    }
+  }
+
+  document.getElementById('btnSpeakerEdit').addEventListener('click', () => {
+    speakerModal.classList.add('open');
+    renderSpeakerModalUi();
+  });
+  document.getElementById('btnCloseSpeakerModal').addEventListener('click', () => {
+    speakerModal.classList.remove('open');
+  });
+  speakerModal.addEventListener('click', (e) => {
+    if (e.target === speakerModal) speakerModal.classList.remove('open');
+  });
+
+  document.getElementById('btnAddSpeaker').addEventListener('click', () => {
+    const name = newSpeakerInput.value.trim();
+    if (!name) return;
+    if (!voiceSpeakers.includes(name)) {
+      voiceSpeakers.push(name);
+      persistSpeakersLocal();
+      refreshSpeakerDatalists();
+    }
+    newSpeakerInput.value = '';
+    renderSpeakerModalUi();
+    setStatus(`話者「${name}」を追加しました（speaker.json 保存で外部ファイルに反映できます）。`, 'info');
+  });
+
+  newSpeakerInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      document.getElementById('btnAddSpeaker').click();
+    }
+  });
+
+  document.getElementById('btnReloadSpeakerFile').addEventListener('click', () => {
+    loadSpeakersFromFile(true);
+  });
+
+  document.getElementById('btnApplySpeakerJson').addEventListener('click', () => {
+    try {
+      const parsed = JSON.parse(speakerJsonText.value);
+      const list = extractSpeakersFromJson(parsed);
+      if (!list) {
+        alert('{"speakers": ["村人", ...]} 形式または配列形式で記述してください。');
+        return;
+      }
+      voiceSpeakers = Array.from(new Set(list));
+      persistSpeakersLocal();
+      refreshSpeakerDatalists();
+      renderSpeakerModalUi();
+      setStatus(`speaker.json の編集内容（${voiceSpeakers.length}名）を反映しました。`, 'ok');
+    } catch (e) {
+      alert('JSON構文エラー: ' + e.message);
+    }
+  });
+
+  document.getElementById('btnCopySpeakerJson').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(speakerJsonText.value || buildSpeakerJsonString(voiceSpeakers));
+      setStatus('speaker.json の内容をクリップボードにコピーしました。', 'ok');
+    } catch (e) {
+      setStatus('コピーに失敗しました。', 'warn');
+    }
+  });
+
+  document.getElementById('btnDownloadSpeakerJson').addEventListener('click', () => {
+    const text = speakerJsonText.value || buildSpeakerJsonString(voiceSpeakers);
+    const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'speaker.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setStatus('speaker.json をダウンロードしました（配置ディレクトリに上書き保存してください）。', 'info');
+  });
+
+  // ===== マウスドラッグによるサイドバー幅変更・開閉＆［エディタ / 選択中の行・ブロック編集］横幅比率変更 =====
+  let sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
+  let sidebarCollapsed = false;
+  let easyLeftRatio = DEFAULT_EASY_LEFT_RATIO;
+
+  function applySidebarState() {
+    document.documentElement.style.setProperty('--sidebar-w', `${sidebarWidth}px`);
+    mainLayout.classList.toggle('sidebar-closed', sidebarCollapsed);
+    btnDesktopToggleSidebar.textContent = sidebarCollapsed ? '開く' : '折りたたむ';
+    btnDesktopToggleSidebar.title = sidebarCollapsed ? 'クエスト一覧サイドバーを開く' : 'クエスト一覧サイドバーを折りたたむ';
+    btnRestoreSidebarBanner.style.display = sidebarCollapsed ? 'inline-flex' : 'none';
+  }
+
+  function setDesktopSidebarCollapsed(collapsed) {
+    sidebarCollapsed = !!collapsed;
+    if (!sidebarCollapsed && sidebarWidth < MIN_SIDEBAR_WIDTH) {
+      sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
+    }
+    applySidebarState();
+  }
+
+  function applyEasyRatio() {
+    document.documentElement.style.setProperty('--easy-left-ratio', String(easyLeftRatio));
+  }
+
+  applySidebarState();
+  applyEasyRatio();
+
+  btnDesktopToggleSidebar.addEventListener('click', () => {
+    setDesktopSidebarCollapsed(!sidebarCollapsed);
+  });
+
+  btnRestoreSidebarBanner.addEventListener('click', () => {
+    setDesktopSidebarCollapsed(false);
+  });
+
+  btnExpandSidebarTab.addEventListener('click', () => {
+    setDesktopSidebarCollapsed(false);
+  });
+
+  sidebarResizer.addEventListener('dblclick', () => {
+    setDesktopSidebarCollapsed(!sidebarCollapsed);
+  });
+
+  easyPaneResizer.addEventListener('dblclick', () => {
+    easyLeftRatio = DEFAULT_EASY_LEFT_RATIO;
+    applyEasyRatio();
+  });
+
+  let activeDrag = null; // 'sidebar' | 'easyPane' | null
+
+  sidebarResizer.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    activeDrag = 'sidebar';
+    sidebarResizer.classList.add('active');
+    document.body.classList.add('resizing-v');
+  });
+
+  easyPaneResizer.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || !topSplitStage) return;
+    e.preventDefault();
+    activeDrag = 'easyPane';
+    easyPaneResizer.classList.add('active');
+    document.body.classList.add('resizing-v');
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!activeDrag) return;
+    if (activeDrag === 'sidebar') {
+      const rect = mainLayout.getBoundingClientRect();
+      const rawW = e.clientX - rect.left;
+      if (rawW < COLLAPSE_THRESHOLD_WIDTH) {
+        sidebarCollapsed = true;
+      } else {
+        sidebarCollapsed = false;
+        sidebarWidth = Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(rawW)));
+      }
+      applySidebarState();
+    } else if (activeDrag === 'easyPane') {
+      const rect = topSplitStage.getBoundingClientRect();
+      const totalInnerW = Math.max(400, rect.width - 14);
+      const x = e.clientX - rect.left - 5;
+      const ratio = x / totalInnerW;
+      easyLeftRatio = Math.max(0.28, Math.min(0.78, Number(ratio.toFixed(4))));
+      applyEasyRatio();
+    }
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!activeDrag) return;
+    activeDrag = null;
+    sidebarResizer.classList.remove('active');
+    easyPaneResizer.classList.remove('active');
+    document.body.classList.remove('resizing-v');
+  });
 
   function rememberScriptSelection() {
     if (document.activeElement === qScript) {
@@ -213,7 +540,7 @@
       const label = `クエスト #${idx + 1} (ID: ${qid}, 「${q.title || '無題'}」)`;
 
       if (qid < 0 || qid >= 100) {
-        warnings.push(`${label}: id は 0?99 の範囲を指定してください。`);
+        warnings.push(`${label}: id は 0～99 の範囲を指定してください。`);
       }
       if (seenIds.has(qid)) {
         warnings.push(`${label}: id=${qid} が「${seenIds.get(qid)}」と重複しています。`);
@@ -344,9 +671,6 @@
     questListEl.querySelectorAll('.quest-item').forEach(btn => {
       btn.addEventListener('click', () => {
         selectQuest(Number(btn.dataset.index));
-        if (window.innerWidth <= 900) {
-          setQuestListCollapsed(true);
-        }
       });
     });
 
@@ -371,12 +695,15 @@
   function selectQuest(idx) {
     if (idx < 0 || idx >= quests.length) {
       selectedIndex = -1;
+      easySelectedLineIndex = -1;
       editorFields.style.display = 'none';
       emptyHint.style.display = 'block';
       renderQuestList();
+      renderEasyEditor();
       return;
     }
     selectedIndex = idx;
+    easySelectedLineIndex = -1;
     const q = normalizeQuestFields(quests[idx]);
     emptyHint.style.display = 'none';
     editorFields.style.display = 'block';
@@ -395,6 +722,7 @@
     lastScriptSelection = { start: qScript.value.length, end: qScript.value.length };
 
     renderQuestList();
+    renderEasyEditor();
     refreshValidationWarnings();
   }
 
@@ -413,6 +741,7 @@
     q.script = qScript.value === '' ? [] : qScript.value.split('\n');
     editingTitle.textContent = `クエスト編集 #${selectedIndex + 1}（ID: ${q.id}）`;
     renderQuestList();
+    renderEasyEditor();
     markDirty();
   }
 
@@ -457,20 +786,563 @@
 
   function applySampleScript(lines) {
     if (rawView.style.display !== 'none') {
-      switchTab('form');
+      switchTab('easy');
     }
     if (selectedIndex < 0) {
       addNewQuest();
     }
-    qScript.value = lines.join('\n');
+    const formatted = normalizeScriptIndent4(lines);
+    qScript.value = formatted.join('\n');
     lastScriptSelection = { start: qScript.value.length, end: qScript.value.length };
     syncFormToSelectedQuest();
     lectureModal.classList.remove('open');
     setStatus('サンプルスクリプトを挿入しました。必要に応じてIDや数値を調整してください。', 'info');
   }
 
+  // ===== 楽々エディタ（折りたたみIFブロック・カテゴリ別プルダウン・半角4スペース字下げ） =====
+  function getActiveScriptLines() {
+    if (selectedIndex < 0 || selectedIndex >= quests.length) return [];
+    const q = normalizeQuestFields(quests[selectedIndex]);
+    return normalizeScriptIndent4(q.script);
+  }
+
+  function ensureDetailPaneVisibleIfNeeded() {
+    if (!easyDetailPane || (topSplitStage && !topSplitStage.classList.contains('easy-mode'))) return;
+    const rect = easyDetailPane.getBoundingClientRect();
+    const headerBottom = 66;
+    const viewportH = window.innerHeight || document.documentElement.clientHeight;
+    if (rect.top < headerBottom || rect.bottom > viewportH) {
+      easyDetailPane.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }
+
+  function applyScriptLines(newLines, statusNote = '', focusDetailPane = false) {
+    if (selectedIndex < 0 || selectedIndex >= quests.length) return;
+    const prevStepScrollTop = easyStepList ? easyStepList.scrollTop : 0;
+    const prevDetailScrollTop = easyDetailPane ? easyDetailPane.scrollTop : 0;
+
+    const formatted = normalizeScriptIndent4(newLines);
+    const q = normalizeQuestFields(quests[selectedIndex]);
+    q.script = formatted;
+    qScript.value = formatted.join('\n');
+    lastScriptSelection = { start: qScript.value.length, end: qScript.value.length };
+    renderQuestList();
+    renderEasyEditor();
+
+    if (easyStepList) easyStepList.scrollTop = prevStepScrollTop;
+    if (easyDetailPane) easyDetailPane.scrollTop = prevDetailScrollTop;
+
+    markDirty();
+    if (statusNote) {
+      setStatus(statusNote, 'info');
+    }
+    if (focusDetailPane) {
+      ensureDetailPaneVisibleIfNeeded();
+    }
+  }
+
+  function renderEasyIfParamInputs() {
+    const t = easyIfType.value;
+    if (t === 'IF_STATE') {
+      easyIfParams.innerHTML = `
+        <select id="easyIfValState">
+          <option value="0">0 (未受注)</option>
+          <option value="1">1 (進行中)</option>
+          <option value="2">2 (完了)</option>
+        </select>
+      `;
+    } else if (t === 'IF_KILL') {
+      easyIfParams.innerHTML = `<input type="number" id="easyIfValNum" min="0" value="3" style="width:76px !important;">`;
+    } else if (t === 'IF_ITEM' || t === 'IF_WEAPON') {
+      easyIfParams.innerHTML = `
+        <span style="font-size:0.78rem;color:#94a3b8;">ID</span>
+        <input type="number" id="easyIfValId" min="0" value="1" style="width:72px !important;">
+        <span style="font-size:0.78rem;color:#94a3b8;">個数?</span>
+        <input type="number" id="easyIfValCount" min="0" value="1" style="width:72px !important;">
+      `;
+    } else if (t === 'IF_MONEY') {
+      easyIfParams.innerHTML = `<input type="number" id="easyIfValNum" min="0" value="100" style="width:90px !important;">`;
+    } else if (t === 'IF_SP') {
+      easyIfParams.innerHTML = `
+        <span style="font-size:0.78rem;color:#94a3b8;">idx</span>
+        <input type="number" id="easyIfValIdx" min="0" value="0" style="width:70px !important;">
+        <span style="font-size:0.78rem;color:#94a3b8;">==</span>
+        <input type="number" id="easyIfValTarget" value="1" style="width:76px !important;">
+      `;
+    } else if (t === 'IF_RESULT') {
+      easyIfParams.innerHTML = `
+        <select id="easyIfValResult">
+          <option value="1">1 (勝利)</option>
+          <option value="0">0 (敗北/撤退)</option>
+        </select>
+      `;
+    } else {
+      easyIfParams.innerHTML = '';
+    }
+  }
+
+  easyIfType.addEventListener('change', renderEasyIfParamInputs);
+  renderEasyIfParamInputs();
+
+  function getDefaultSpeaker() {
+    return voiceSpeakers[0] || '村人';
+  }
+
+  function buildIfHeaderFromUi() {
+    const t = easyIfType.value;
+    if (t === 'IF_STATE') {
+      const v = document.getElementById('easyIfValState')?.value ?? '0';
+      return `IF_STATE ${v}`;
+    }
+    if (t === 'IF_KILL') {
+      const n = document.getElementById('easyIfValNum')?.value ?? '3';
+      return `IF_KILL >= ${n}`;
+    }
+    if (t === 'IF_ITEM') {
+      const id = document.getElementById('easyIfValId')?.value ?? '1';
+      const cnt = document.getElementById('easyIfValCount')?.value ?? '1';
+      return `IF_ITEM ${id} >= ${cnt}`;
+    }
+    if (t === 'IF_WEAPON') {
+      const id = document.getElementById('easyIfValId')?.value ?? '1';
+      const cnt = document.getElementById('easyIfValCount')?.value ?? '1';
+      return `IF_WEAPON ${id} >= ${cnt}`;
+    }
+    if (t === 'IF_MONEY') {
+      const n = document.getElementById('easyIfValNum')?.value ?? '100';
+      return `IF_MONEY >= ${n}`;
+    }
+    if (t === 'IF_SP') {
+      const idx = document.getElementById('easyIfValIdx')?.value ?? '0';
+      const val = document.getElementById('easyIfValTarget')?.value ?? '1';
+      return `IF_SP ${idx} == ${val}`;
+    }
+    if (t === 'IF_RESULT') {
+      const v = document.getElementById('easyIfValResult')?.value ?? '1';
+      return `IF_RESULT == ${v}`;
+    }
+    return t;
+  }
+
+  function makeDefaultCommandLine(cmd) {
+    const sp = getDefaultSpeaker();
+    switch (cmd) {
+      case 'VOICE': return `VOICE ${sp} こんにちは！`;
+      case 'VOICE_PARTS': return `VOICE_PARTS ${sp} ようこそ、 | {NAME} | さん！`;
+      case 'ECHO': return 'ECHO メッセージを表示します。';
+      case 'PRINT': return 'PRINT テキストを表示します。';
+      case 'SHOW_INFO': return 'SHOW_INFO';
+      case 'CLS': return 'CLS';
+      case 'SE': return 'SE get_item.mp3';
+      case 'BGM': return 'BGM town.mp3';
+      case 'BATTLE': return 'BATTLE 1';
+      case 'BOSS': return 'BOSS 10';
+      case 'ASK_ACCEPT': return 'ASK_ACCEPT 引き受けてくれるか？|また今度な。';
+      case 'SET_STATE': return 'SET_STATE 1';
+      case 'RESET_KILL': return 'RESET_KILL';
+      case 'ADD_MONEY': return 'ADD_MONEY 100';
+      case 'ADD_EXP': return 'ADD_EXP 50';
+      case 'GIVE_ITEM': return 'GIVE_ITEM 2 1';
+      case 'GIVE_WEAPON': return 'GIVE_WEAPON 3';
+      case 'REMOVE_WEAPON': return 'REMOVE_WEAPON 1';
+      case 'GIVE_MAGIC': return 'GIVE_MAGIC 8';
+      case 'SET_SP': return 'SET_SP 0 1';
+      case 'HEAL_FULL': return 'HEAL_FULL';
+      case 'END': return 'END';
+      default: return 'ECHO メッセージ';
+    }
+  }
+
+  function findInsertPosition(lines) {
+    if (easySelectedLineIndex < 0 || easySelectedLineIndex >= lines.length) {
+      return lines.length;
+    }
+    return easySelectedLineIndex + 1;
+  }
+
+  document.getElementById('btnEasyAddIfBlock').addEventListener('click', () => {
+    if (selectedIndex < 0) addNewQuest();
+    const lines = getActiveScriptLines();
+    const pos = findInsertPosition(lines);
+    const ifHeader = buildIfHeaderFromUi();
+    const initCmd = easyIfInitialAction.value;
+    const includeElse = easyIfIncludeElse.checked;
+
+    const blockLines = [ifHeader];
+    if (initCmd !== 'NONE') {
+      blockLines.push(makeDefaultCommandLine(initCmd));
+    } else {
+      blockLines.push('ECHO 条件を満たしました');
+    }
+    if (includeElse) {
+      blockLines.push('ELSE');
+      blockLines.push('ECHO 条件を満たしていません');
+    }
+    blockLines.push('ENDIF');
+
+    const next = [...lines.slice(0, pos), ...blockLines, ...lines.slice(pos)];
+    easySelectedLineIndex = pos;
+    applyScriptLines(next, `${ifHeader} ブロックを追加しました。`);
+  });
+
+  document.querySelectorAll('[data-add-cat]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const selId = btn.dataset.addCat;
+      const selEl = document.getElementById(selId);
+      if (!selEl) return;
+      if (selectedIndex < 0) addNewQuest();
+      const lines = getActiveScriptLines();
+      const pos = findInsertPosition(lines);
+      const cmdLine = makeDefaultCommandLine(selEl.value);
+      const next = [...lines.slice(0, pos), cmdLine, ...lines.slice(pos)];
+      easySelectedLineIndex = pos;
+      applyScriptLines(next, `${cmdLine} を追加しました。`);
+    });
+  });
+
+  document.getElementById('btnEasyResetTarget').addEventListener('click', () => {
+    easySelectedLineIndex = -1;
+    renderEasyEditor();
+  });
+
+  document.getElementById('btnEasyFormatIndent').addEventListener('click', () => {
+    const lines = getActiveScriptLines();
+    applyScriptLines(lines, '字下げを半角スペース4つに整形しました。');
+  });
+
+  document.getElementById('btnEasyEnsureEnd').addEventListener('click', () => {
+    const lines = getActiveScriptLines();
+    const hasEnd = lines.some(l => l.trim().toUpperCase() === 'END');
+    if (!hasEnd) {
+      lines.push('END');
+    }
+    applyScriptLines(lines, '末尾に END を確認・追加しました。');
+  });
+
+  document.getElementById('btnEasyClearAll').addEventListener('click', () => {
+    if (!confirm('現在のクエストのスクリプトをすべてクリアしますか？')) return;
+    easySelectedLineIndex = -1;
+    applyScriptLines([], 'スクリプトをクリアしました。');
+  });
+
+  document.getElementById('btnEasyCopyScriptJson').addEventListener('click', async () => {
+    const text = easyScriptPreview.textContent || '';
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus('script 配列のJSONをクリップボードにコピーしました。', 'ok');
+    } catch (e) {
+      setStatus('コピーに失敗しました。', 'warn');
+    }
+  });
+
+  function toggleElseForSelectedIf(lines, lineIdx) {
+    const trimmed = lines[lineIdx].trim().toUpperCase();
+    if (!/^IF_[A-Z0-9_]+(\s|$)/.test(trimmed)) return lines;
+
+    let depth = 1;
+    let endIdx = -1;
+    let elseIdx = -1;
+    for (let i = lineIdx + 1; i < lines.length; i++) {
+      const u = lines[i].trim().toUpperCase();
+      if (/^IF_[A-Z0-9_]+(\s|$)/.test(u)) {
+        depth++;
+      } else if (/^ELSE(\s|$)/.test(u) && depth === 1 && elseIdx === -1) {
+        elseIdx = i;
+      } else if (/^ENDIF(\s|$)/.test(u)) {
+        depth--;
+        if (depth === 0) {
+          endIdx = i;
+          break;
+        }
+      }
+    }
+    if (endIdx === -1) return lines;
+
+    if (elseIdx !== -1) {
+      return [...lines.slice(0, elseIdx), ...lines.slice(elseIdx + 1)];
+    }
+    return [
+      ...lines.slice(0, endIdx),
+      'ELSE',
+      'ECHO 条件を満たしていません',
+      ...lines.slice(endIdx)
+    ];
+  }
+
+  function renderEasyInspector(lines) {
+    if (easySelectedLineIndex < 0 || easySelectedLineIndex >= lines.length) {
+      easySelectedLineBadge.textContent = '末尾追加モード';
+      easyInspectorBody.innerHTML = `
+        <div style="color:var(--muted);font-size:0.82rem;">
+          左の行をクリックすると、その行の編集・削除・<code>ELSE</code>追加/解除ができます。<br>
+          未選択のまま追加ボタンを押すと、スクリプトの末尾に追加されます。
+        </div>
+      `;
+      return;
+    }
+
+    const idx = easySelectedLineIndex;
+    const line = lines[idx];
+    const trimmed = line.trim();
+    const upper = trimmed.toUpperCase();
+    easySelectedLineBadge.textContent = `${idx + 1}行目`;
+
+    const fallbackSpeaker = getDefaultSpeaker();
+    let controlsHtml = '';
+
+    if (/^VOICE(\s|$)/i.test(trimmed) && !/^VOICE_PARTS(\s|$)/i.test(trimmed)) {
+      const rest = trimmed.replace(/^VOICE\s*/i, '');
+      const spPos = rest.search(/\s/);
+      const speaker = spPos === -1 ? rest : rest.slice(0, spPos);
+      const msg = spPos === -1 ? '' : rest.slice(spPos + 1);
+      controlsHtml = `
+        <div class="easy-form-row">
+          <label>話者名（speaker.json 候補・直接入力可）</label>
+          <input type="text" id="easyEditSpeaker" list="easySpeakerDatalist" value="${escapeHtml(speaker)}">
+          <datalist id="easySpeakerDatalist">
+            ${voiceSpeakers.map(s => `<option value="${escapeHtml(s)}">`).join('')}
+          </datalist>
+        </div>
+        <div class="easy-form-row">
+          <label>セリフ文（{NAME}, {KILL} などの変数も使えます）</label>
+          <input type="text" id="easyEditText" value="${escapeHtml(msg)}">
+        </div>
+      `;
+    } else if (/^VOICE_PARTS(\s|$)/i.test(trimmed)) {
+      const rest = trimmed.replace(/^VOICE_PARTS\s*/i, '');
+      const spPos = rest.search(/\s/);
+      const speaker = spPos === -1 ? rest : rest.slice(0, spPos);
+      const partsRaw = spPos === -1 ? '' : rest.slice(spPos + 1);
+      const partsArr = partsRaw.split('|');
+      controlsHtml = `
+        <div class="easy-form-row">
+          <label>話者名（speaker.json 候補・直接入力可）</label>
+          <input type="text" id="easyEditSpeaker" list="easySpeakerDatalist2" value="${escapeHtml(speaker)}">
+          <datalist id="easySpeakerDatalist2">
+            ${voiceSpeakers.map(s => `<option value="${escapeHtml(s)}">`).join('')}
+          </datalist>
+        </div>
+        <div class="easy-form-row">
+          <label>分割パーツ（| で区切って音声再生）</label>
+          <div id="easyPartsContainer" class="easy-parts-list">
+            ${partsArr.map((p, pIdx) => `
+              <div class="easy-part-item">
+                <input type="text" class="easy-vp-input" data-pidx="${pIdx}" value="${escapeHtml(p.trim())}">
+                <button type="button" class="danger sm" data-vp-del="${pIdx}">×</button>
+              </div>
+            `).join('')}
+          </div>
+          <button type="button" class="sm" id="btnEasyAddVpPart" style="align-self:flex-start;margin-top:4px;">+ パーツを追加</button>
+        </div>
+      `;
+    } else if (/^(ECHO|PRINT)(\s|$)/i.test(trimmed)) {
+      const cmdName = upper.startsWith('ECHO') ? 'ECHO' : 'PRINT';
+      const msg = trimmed.replace(/^(ECHO|PRINT)\s*/i, '');
+      controlsHtml = `
+        <div class="easy-form-row">
+          <label>${cmdName} 表示テキスト</label>
+          <input type="text" id="easyEditText" value="${escapeHtml(msg)}">
+        </div>
+      `;
+    } else if (/^IF_STATE\s+/i.test(trimmed)) {
+      const val = trimmed.replace(/^IF_STATE\s+/i, '').trim();
+      controlsHtml = `
+        <div class="easy-form-row">
+          <label>判定するクエスト状態</label>
+          <select id="easyEditIfStateVal">
+            <option value="0" ${val === '0' ? 'selected' : ''}>0 (未受注)</option>
+            <option value="1" ${val === '1' ? 'selected' : ''}>1 (進行中)</option>
+            <option value="2" ${val === '2' ? 'selected' : ''}>2 (完了)</option>
+          </select>
+        </div>
+      `;
+    } else if (/^SET_STATE\s+/i.test(trimmed)) {
+      const val = trimmed.replace(/^SET_STATE\s+/i, '').trim();
+      controlsHtml = `
+        <div class="easy-form-row">
+          <label>設定するクエスト状態</label>
+          <select id="easyEditSetStateVal">
+            <option value="0" ${val === '0' ? 'selected' : ''}>0 (未受注)</option>
+            <option value="1" ${val === '1' ? 'selected' : ''}>1 (進行中)</option>
+            <option value="2" ${val === '2' ? 'selected' : ''}>2 (完了)</option>
+          </select>
+        </div>
+      `;
+    } else {
+      controlsHtml = `
+        <div class="easy-form-row">
+          <label>命令テキスト（そのまま編集可能）</label>
+          <input type="text" id="easyEditRawLine" value="${escapeHtml(trimmed)}">
+        </div>
+      `;
+    }
+
+    const isIfHeader = /^IF_[A-Z0-9_]+(\s|$)/.test(upper);
+    const elseBtnHtml = isIfHeader
+      ? `<button type="button" class="sm" id="btnEasyToggleElse">ELSE を追加/切替</button>`
+      : '';
+
+    easyInspectorBody.innerHTML = `
+      ${controlsHtml}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+        <button type="button" class="primary sm" id="btnEasyApplyLineEdit">この行に反映</button>
+        ${elseBtnHtml}
+        <button type="button" class="danger sm" id="btnEasyDeleteSelectedLine">この行を削除</button>
+      </div>
+    `;
+
+    document.getElementById('btnEasyApplyLineEdit')?.addEventListener('click', () => {
+      const updated = [...lines];
+      if (/^VOICE(\s|$)/i.test(trimmed) && !/^VOICE_PARTS(\s|$)/i.test(trimmed)) {
+        const sp = (document.getElementById('easyEditSpeaker')?.value || fallbackSpeaker).trim() || fallbackSpeaker;
+        const tx = document.getElementById('easyEditText')?.value ?? '';
+        updated[idx] = `VOICE ${sp} ${tx}`;
+      } else if (/^VOICE_PARTS(\s|$)/i.test(trimmed)) {
+        const sp = (document.getElementById('easyEditSpeaker')?.value || fallbackSpeaker).trim() || fallbackSpeaker;
+        const parts = Array.from(document.querySelectorAll('.easy-vp-input')).map(inp => inp.value.trim());
+        updated[idx] = `VOICE_PARTS ${sp} ${parts.join(' | ')}`;
+      } else if (/^(ECHO|PRINT)(\s|$)/i.test(trimmed)) {
+        const cmdName = upper.startsWith('ECHO') ? 'ECHO' : 'PRINT';
+        const tx = document.getElementById('easyEditText')?.value ?? '';
+        updated[idx] = `${cmdName} ${tx}`;
+      } else if (/^IF_STATE\s+/i.test(trimmed)) {
+        const v = document.getElementById('easyEditIfStateVal')?.value ?? '0';
+        updated[idx] = `IF_STATE ${v}`;
+      } else if (/^SET_STATE\s+/i.test(trimmed)) {
+        const v = document.getElementById('easyEditSetStateVal')?.value ?? '1';
+        updated[idx] = `SET_STATE ${v}`;
+      } else {
+        updated[idx] = (document.getElementById('easyEditRawLine')?.value ?? '').trim();
+      }
+      applyScriptLines(updated, `${idx + 1}行目を更新しました。`);
+    });
+
+    document.getElementById('btnEasyAddVpPart')?.addEventListener('click', () => {
+      const container = document.getElementById('easyPartsContainer');
+      if (!container) return;
+      const div = document.createElement('div');
+      div.className = 'easy-part-item';
+      div.innerHTML = `
+        <input type="text" class="easy-vp-input" value="新しいパーツ">
+        <button type="button" class="danger sm" onclick="this.parentElement.remove()">×</button>
+      `;
+      container.appendChild(div);
+    });
+
+    document.querySelectorAll('[data-vp-del]').forEach(b => {
+      b.addEventListener('click', () => b.parentElement?.remove());
+    });
+
+    document.getElementById('btnEasyToggleElse')?.addEventListener('click', () => {
+      const next = toggleElseForSelectedIf(lines, idx);
+      applyScriptLines(next, 'ELSE 分岐を更新しました。');
+    });
+
+    document.getElementById('btnEasyDeleteSelectedLine')?.addEventListener('click', () => {
+      const next = [...lines.slice(0, idx), ...lines.slice(idx + 1)];
+      easySelectedLineIndex = Math.min(idx, next.length - 1);
+      applyScriptLines(next, `${idx + 1}行目を削除しました。`);
+    });
+  }
+
+  function renderEasyEditor() {
+    if (selectedIndex < 0 || selectedIndex >= quests.length) {
+      easyEmptyHint.style.display = 'block';
+      easyEditorFields.style.display = 'none';
+      easySelectedLineBadge.textContent = '未選択';
+      easyInspectorBody.innerHTML = `<div style="color:var(--muted);font-size:0.82rem;">クエストを選択してください。</div>`;
+      easyScriptPreview.textContent = '[]';
+      return;
+    }
+    easyEmptyHint.style.display = 'none';
+    easyEditorFields.style.display = 'block';
+
+    const q = normalizeQuestFields(quests[selectedIndex]);
+    const lines = normalizeScriptIndent4(q.script);
+    q.script = lines;
+    easyEditingTitle.textContent = `楽々スクリプト編集 #${selectedIndex + 1}（ID: ${q.id ?? 0} / ${q.title || '無題'}）`;
+
+    if (easySelectedLineIndex >= lines.length) {
+      easySelectedLineIndex = lines.length - 1;
+    }
+
+    if (easySelectedLineIndex >= 0) {
+      easyTargetSummary.textContent = `${easySelectedLineIndex + 1}行目の直後に挿入`;
+    } else {
+      easyTargetSummary.textContent = 'スクリプトの末尾に挿入';
+    }
+
+    if (lines.length === 0) {
+      easyStepList.innerHTML = '<div style="color:var(--muted);font-size:0.8rem;padding:8px;">行がありません。上のプルダウンからIFブロックや命令を追加してください。</div>';
+    } else {
+      easyStepList.innerHTML = lines.map((line, idx) => {
+        const leadingSpaces = (line.match(/^( +)/) || ['', ''])[1].length;
+        const indentDepth = Math.floor(leadingSpaces / 4);
+        const trimmed = line.trim();
+        const upper = trimmed.toUpperCase();
+        const isBranch = /^(IF_[A-Z0-9_]+|ELSE|ENDIF)(\s|$)/.test(upper);
+        const isSelected = idx === easySelectedLineIndex;
+        const visualIndent = '・ ・ ・ '.repeat(indentDepth);
+
+        return `
+          <div class="easy-step-row ${isBranch ? 'branch-row' : ''} ${isSelected ? 'selected' : ''}" data-easy-idx="${idx}">
+            <div class="easy-step-left">
+              <span class="easy-indent-guide">${escapeHtml(visualIndent)}</span>
+              <span class="easy-step-text">${escapeHtml(trimmed || '(空行)')}</span>
+            </div>
+            <div class="easy-step-actions">
+              <button type="button" data-easy-move="up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="上へ">↑</button>
+              <button type="button" data-easy-move="down" data-idx="${idx}" ${idx === lines.length - 1 ? 'disabled' : ''} title="下へ">↓</button>
+              <button type="button" class="danger" data-easy-del="${idx}" title="削除">×</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      easyStepList.querySelectorAll('.easy-step-row').forEach(row => {
+        row.addEventListener('click', () => {
+          const prevStepScrollTop = easyStepList ? easyStepList.scrollTop : 0;
+          easySelectedLineIndex = Number(row.dataset.easyIdx);
+          renderEasyEditor();
+          if (easyStepList) easyStepList.scrollTop = prevStepScrollTop;
+          ensureDetailPaneVisibleIfNeeded();
+        });
+      });
+
+      easyStepList.querySelectorAll('button[data-easy-move]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const idx = Number(btn.dataset.idx);
+          const dir = btn.dataset.easyMove;
+          const target = dir === 'up' ? idx - 1 : idx + 1;
+          if (target < 0 || target >= lines.length) return;
+          const next = [...lines];
+          const tmp = next[idx];
+          next[idx] = next[target];
+          next[target] = tmp;
+          easySelectedLineIndex = target;
+          applyScriptLines(next);
+        });
+      });
+
+      easyStepList.querySelectorAll('button[data-easy-del]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const idx = Number(btn.dataset.del);
+          const next = [...lines.slice(0, idx), ...lines.slice(idx + 1)];
+          easySelectedLineIndex = Math.min(idx, next.length - 1);
+          applyScriptLines(next);
+        });
+      });
+    }
+
+    renderEasyInspector(lines);
+    easyScriptPreview.textContent = JSON.stringify(lines, null, 2);
+  }
+
   function addNewQuest() {
     const newId = getNextQuestId();
+    const sp = getDefaultSpeaker();
     const newQuest = normalizeQuestFields({
       id: newId,
       title: `新規クエスト ${newId}`,
@@ -481,7 +1353,7 @@
       kill_requirement: 0,
       kill_enemy_ids: [],
       kill_name: '',
-      script: ['VOICE 村人 依頼を受注したか？', 'END']
+      script: [`VOICE ${sp} 依頼を受注したか？`, 'END']
     });
     quests.push(newQuest);
     selectQuest(quests.length - 1);
@@ -518,12 +1390,18 @@
   function switchTab(mode) {
     if (mode === 'raw') {
       rawText.value = buildJsonString();
+      easyView.style.display = 'none';
       formView.style.display = 'none';
       rawView.style.display = 'block';
-      tabRaw.classList.add('active-tab');
+      topSplitStage.classList.remove('easy-mode');
+      tabEasy.classList.remove('active-tab');
       tabForm.classList.remove('active-tab');
+      tabRaw.classList.add('active-tab');
       refreshValidationWarnings();
-    } else {
+      return;
+    }
+
+    if (rawView.style.display !== 'none') {
       try {
         const parsed = JSON.parse(rawText.value);
         if (!parsed || !Array.isArray(parsed.quests)) {
@@ -533,17 +1411,34 @@
         quests = parsed.quests.map(normalizeQuestFields);
         renderQuestList();
         selectQuest(quests.length > 0 ? Math.max(0, Math.min(selectedIndex, quests.length - 1)) : -1);
-        formView.style.display = 'block';
-        rawView.style.display = 'none';
-        tabForm.classList.add('active-tab');
-        tabRaw.classList.remove('active-tab');
-        refreshValidationWarnings();
       } catch (e) {
-        setStatus('JSON構文エラーのためフォームへ戻せません: ' + e.message, 'err');
+        setStatus('JSON構文エラーのため切り替えられません: ' + e.message, 'err');
+        return;
       }
     }
+
+    if (mode === 'easy') {
+      easyView.style.display = 'block';
+      formView.style.display = 'none';
+      rawView.style.display = 'none';
+      topSplitStage.classList.add('easy-mode');
+      tabEasy.classList.add('active-tab');
+      tabForm.classList.remove('active-tab');
+      tabRaw.classList.remove('active-tab');
+      renderEasyEditor();
+    } else {
+      easyView.style.display = 'none';
+      formView.style.display = 'block';
+      rawView.style.display = 'none';
+      topSplitStage.classList.remove('easy-mode');
+      tabEasy.classList.remove('active-tab');
+      tabForm.classList.add('active-tab');
+      tabRaw.classList.remove('active-tab');
+    }
+    refreshValidationWarnings();
   }
 
+  tabEasy.addEventListener('click', () => switchTab('easy'));
   tabForm.addEventListener('click', () => switchTab('form'));
   tabRaw.addEventListener('click', () => switchTab('raw'));
 
@@ -689,7 +1584,10 @@
 
   document.getElementById('btnSave').addEventListener('click', () => saveToServer(false, false));
   document.getElementById('btnMobSave').addEventListener('click', () => saveToServer(false, false));
-  document.getElementById('btnReload').addEventListener('click', () => loadFromServer(false));
+  document.getElementById('btnReload').addEventListener('click', () => {
+    loadSpeakersFromFile(false);
+    loadFromServer(false);
+  });
   document.getElementById('btnLoadServerConflict').addEventListener('click', () => loadFromServer(true));
   document.getElementById('btnForceSaveConflict').addEventListener('click', () => saveToServer(true, false));
 
@@ -1512,95 +2410,43 @@
   document.getElementById('btnInsertSampleKill').addEventListener('click', () => {
     applySampleScript([
       'IF_STATE 0',
-      '  SHOW_INFO',
-      '  ASK_ACCEPT',
-      '  IF_ACCEPTED',
-      '    VOICE_PARTS 村人 {NAME}、 | 依頼を引き受けてくれたか！',
-      '    GIVE_ITEM 1 1',
-      '  ELSE',
-      '    VOICE 村人 また気が向いたら声をかけてくれ。',
-      '  ENDIF',
+      '    SHOW_INFO',
+      '    ASK_ACCEPT',
+      '    IF_ACCEPTED',
+      '        VOICE_PARTS 村人 {NAME}、 | 依頼を引き受けてくれたか！',
+      '        GIVE_ITEM 1 1',
+      '    ELSE',
+      '        VOICE 村人 また気が向いたら声をかけてくれ。',
+      '    ENDIF',
       'ENDIF',
       'IF_STATE 1',
-      '  IF_KILL_REQUIRED',
-      '    VOICE 村人 よくやった！討伐目標を達成したぞ。',
-      '    ADD_MONEY 200',
-      '    ADD_EXP 80',
-      '    SET_STATE 2',
-      '  ELSE',
-      '    VOICE_PARTS 村人 現在の討伐数は | {KILL}/{KILL_REQUIRED} | 体だ。あと {REMAINING_KILLS} 体倒そう！',
-      '  ENDIF',
+      '    IF_KILL_REQUIRED',
+      '        VOICE 村人 よくやった！討伐目標を達成したぞ。',
+      '        ADD_MONEY 200',
+      '        ADD_EXP 80',
+      '        SET_STATE 2',
+      '    ELSE',
+      '        VOICE_PARTS 村人 現在の討伐数は | {KILL}/{KILL_REQUIRED} | 体だ。あと {REMAINING_KILLS} 体倒そう！',
+      '    ENDIF',
       'ENDIF',
       'IF_STATE 2',
-      '  VOICE 村人 この依頼はすでに完了しているぞ。',
+      '    VOICE 村人 この依頼はすでに完了しているぞ。',
       'ENDIF',
       'END'
     ]);
   });
 
   document.getElementById('btnInsertSampleItem').addEventListener('click', () => {
-    applySampleScript([
-      'IF_STATE 0',
-      '  SHOW_INFO',
-      '  ASK_ACCEPT 薬草を3個集めてきてくれ！|いつでも声をかけてくれ。',
-      'ENDIF',
-      'IF_STATE 1',
-      '  IF_ITEM 1 >= 3',
-      '    GIVE_ITEM 1 -3',
-      '    ADD_MONEY 150',
-      '    HEAL_FULL',
-      '    SET_STATE 2',
-      '    ECHO 薬草3個を確認した！報酬と全回復を贈ろう。',
-      '  ELSE',
-      '    ECHO 薬草がまだ足りないぞ（現在 {ITEM:1} 個 / 必要 3個）。',
-      '  ENDIF',
-      'ENDIF',
-      'END'
-    ]);
+    applySampleScript([      'IF_STATE 0',      '    SHOW_INFO',      '    ASK_ACCEPT 薬草を3個集めてきてくれ！|いつでも声をかけてくれ。',      'ENDIF',      'IF_STATE 1',      '    IF_ITEM 1 >= 3',      '        GIVE_ITEM 1 -3',      '        ADD_MONEY 150',      '        HEAL_FULL',      '        SET_STATE 2',      '        ECHO 薬草3個を確認した！報酬と全回復を贈ろう。',      '    ELSE',      '        ECHO 薬草がまだ足りないぞ（現在 {ITEM:1} 個 / 必要 3個）。',      '    ENDIF',      'ENDIF',      'END'    ]);
   });
 
   document.getElementById('btnInsertSampleBattle').addEventListener('click', () => {
-    applySampleScript([
-      'IF_STATE 0',
-      '  SHOW_INFO',
-      '  ASK_ACCEPT 腕試しを受けてみるか？|無理はしなくていいぞ。',
-      'ENDIF',
-      'IF_STATE 1',
-      '  BATTLE 5',
-      '  IF_RESULT == 1',
-      '    GIVE_WEAPON 3',
-      '    ADD_EXP 120',
-      '    SET_STATE 2',
-      '    ECHO 見事な勝利だ！特別な武器を授けよう。',
-      '  ELSE',
-      '    ECHO 今回は力及ばずか。体勢を立て直してまた挑戦してくれ！',
-      '  ENDIF',
-      'ENDIF',
-      'END'
-    ]);
+    applySampleScript([      'IF_STATE 0',      '    SHOW_INFO',      '    ASK_ACCEPT 腕試しを受けてみるか？|無理はしなくていいぞ。',      'ENDIF',      'IF_STATE 1',      '    BATTLE 5',      '    IF_RESULT == 1',      '        GIVE_WEAPON 3',      '        ADD_EXP 120',      '        SET_STATE 2',      '        ECHO 見事な勝利だ！特別な武器を授けよう。',      '    ELSE',      '        ECHO 今回は力及ばずか。体勢を立て直してまた挑戦してくれ！',      '    ENDIF',      'ENDIF',      'END'    ]);
   });
 
   document.getElementById('btnInsertSampleStory').addEventListener('click', () => {
-    applySampleScript([
-      'IF_SP 1 == 0',
-      '  ECHO まだ街の門が開いていないようだ。',
-      '  END',
-      'ENDIF',
-      'IF_STATE 0',
-      '  SHOW_INFO',
-      '  ASK_ACCEPT 次の章の調査に向かうか？|準備ができたら話しかけてくれ。',
-      'ENDIF',
-      'IF_STATE 1',
-      '  SET_SP 1 2',
-      '  SET_STATE 2',
-      '  ECHO 調査完了！ストーリー進行を更新したぞ。',
-      'ENDIF',
-      'END'
-    ]);
+    applySampleScript([      'IF_SP 1 == 0',      '    ECHO まだ街の門が開いていないようだ。',      '    END',      'ENDIF',      'IF_STATE 0',      '    SHOW_INFO',      '    ASK_ACCEPT 次の章の調査に向かうか？|準備ができたら話しかけてくれ。',      'ENDIF',      'IF_STATE 1',      '    SET_SP 1 2',      '    SET_STATE 2',      '    ECHO 調査完了！ストーリー進行を更新したぞ。',      'ENDIF',      'END'    ]);
   });
 
-  if (window.innerWidth <= 900) {
-    setQuestListCollapsed(true);
-  }
-  loadFromServer(false).then(() => sendPresence());
+  loadSpeakersFromFile(false).then(() => loadFromServer(false)).then(() => sendPresence());
 })();
