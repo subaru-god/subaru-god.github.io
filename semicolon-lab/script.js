@@ -1,5 +1,5 @@
 ﻿(() => {
-  const API_BASE        = './api.php';
+  const API_BASE        = 'https://chenglailuyin.s341.xrea.com/semicolon-lab/api.php';
   const SPEAKER_JSON_URL = './speaker.json';
   const SPEAKER_DRAFT_KEY = 'quest_editor_speakers_v1';
   const DRAFT_KEY       = 'quest_editor_draft_v1';
